@@ -9,7 +9,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +19,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import post_comment  # noqa: E402
 import run_scan  # noqa: E402
+
+import anchor  # noqa: E402
 
 
 class ActionMetadataTest(unittest.TestCase):
@@ -177,6 +181,124 @@ class EngineIntegrationTest(unittest.TestCase):
             self.assertEqual(outputs["cert_id"], report["cert_id"])
             self.assertEqual(outputs["tier_met"], "true" if report["tier_met"] else "false")
             self.assertTrue(report_path.is_file())
+
+
+class AnchorClientTest(unittest.TestCase):
+    def report(self):
+        return {
+            "cert_id": "BCOS-test1234",
+            "commitment": "ab" * 32,
+            "repo_name": "owner/repo",
+            "commit_sha": "c" * 40,
+            "tier": "L1",
+            "trust_score": 72,
+        }
+
+    def test_post_json_sends_admin_header_and_paths(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        seen = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                seen[self.path] = {
+                    "admin": self.headers.get("X-Admin-Key"),
+                    "body": json.loads(self.rfile.read(length)),
+                }
+                if self.path == "/bcos/attest":
+                    payload = {"cert_id": "BCOS-test1234", "verify_url": "https://x/bcos/verify/BCOS-test1234"}
+                else:
+                    payload = {"ok": True, "tx_hash": "tx-real-1", "anchored_epoch": 7, "amount_rtc": 0}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            attested = anchor.post_json(f"{base}/bcos/attest", {"report": self.report()}, "secret")
+            anchored = anchor.post_json(f"{base}/api/v1/bcos/anchor", {"cert_id": attested["cert_id"]}, "secret")
+        finally:
+            server.shutdown()
+            thread.join()
+
+        self.assertEqual(attested["cert_id"], "BCOS-test1234")
+        self.assertEqual(anchored["tx_hash"], "tx-real-1")
+        self.assertEqual(seen["/bcos/attest"]["admin"], "secret")
+        self.assertEqual(seen["/bcos/attest"]["body"]["report"]["cert_id"], "BCOS-test1234")
+        self.assertEqual(seen["/api/v1/bcos/anchor"]["body"], {"cert_id": "BCOS-test1234"})
+
+    def test_duplicate_attestation_is_treated_as_registered(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                calls.append(self.path)
+                if self.path == "/bcos/attest":
+                    self.send_response(409)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"Certificate exists"}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "ok": True, "tx_hash": "tx-existing", "anchored_epoch": 4, "amount_rtc": 0
+                }).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "report.json"
+            report_path.write_text(json.dumps(self.report()), encoding="utf-8")
+            previous = {key: os.environ.get(key) for key in (
+                "INPUT_NODE_URL", "RTC_ADMIN_KEY", "REPORT_PATH")}
+            os.environ["INPUT_NODE_URL"] = f"http://127.0.0.1:{server.server_port}"
+            os.environ["RTC_ADMIN_KEY"] = "secret"
+            os.environ["REPORT_PATH"] = str(report_path)
+            try:
+                result = anchor.main()
+            finally:
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+                server.shutdown()
+                thread.join()
+
+        self.assertEqual(result, 0)
+        self.assertEqual(calls, ["/bcos/attest", "/api/v1/bcos/anchor"])
+
+    def test_no_admin_key_does_not_call_node(self):
+        previous = {key: os.environ.get(key) for key in (
+            "INPUT_NODE_URL", "RTC_ADMIN_KEY", "REPORT_PATH")}
+        os.environ["INPUT_NODE_URL"] = "http://127.0.0.1:9"
+        os.environ.pop("RTC_ADMIN_KEY", None)
+        os.environ["REPORT_PATH"] = ""
+        try:
+            self.assertEqual(anchor.main(), 0)
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 if __name__ == "__main__":

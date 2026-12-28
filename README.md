@@ -1,4 +1,4 @@
-# BCOS v2 Scan Action
+﻿# BCOS v2 Scan Action
 
 Reusable GitHub Action that runs the **real**
 [`tools/bcos_engine.py`](https://github.com/Scottcjn/Rustchain/blob/main/tools/bcos_engine.py)
@@ -95,9 +95,9 @@ Visual rendering on GitHub has not been verified here.
 
 RustChain's node code exposes:
 
-- `POST /bcos/attest` — stores an attestation; requires `X-Admin-Key` **or** an
+- `POST /bcos/attest` вЂ” stores an attestation; requires `X-Admin-Key` **or** an
   Ed25519 signature over the commitment.
-- `POST /api/v1/bcos/anchor` — writes a zero-value RustChain ledger memo;
+- `POST /api/v1/bcos/anchor` вЂ” writes a zero-value RustChain ledger memo;
   requires `X-Admin-Key`.
 
 There is no public unauthenticated anchor endpoint. Accordingly:
@@ -145,6 +145,36 @@ because it requires the node operator's admin credential.
   `contents: read`.
 - A passing action is evidence from the configured tools, not a human security
   audit. L2 still requires real human review.
+
+## Verified behavior
+
+Verified on 2026-12-28 against a scratch repository:
+https://github.com/HateAlubaga/bcos-action-smoke-test/pull/1
+
+- Workflow: https://github.com/HateAlubaga/bcos-action-smoke-test/actions/runs/52412517229
+- Result: `success` (`HateAlubaga/bcos-action@main`).
+- Outputs consumed by a later step:
+  `trust_score=80`, `cert_id=BCOS-7ea47262`, `tier_met=true`,
+  `commitment=7ea4726271e9805de4aff93f65f697051364baa7d6b6ba03986c1e5af9671774`.
+- The PR comment was created and contains the shields.io badge, tier status,
+  certificate, and all seven component scores.
+
+Local test suite (stdlib `unittest`):
+
+```text
+Ran 10 tests in 3.654s
+OK
+```
+
+That suite includes an offline fixture scan using the real
+`tools/bcos_engine.py`, an action-output parser test, PR comment rendering
+tests, and a mock RustChain node that checks the `/bcos/attest` and
+`/api/v1/bcos/anchor` request paths, `X-Admin-Key` header, duplicate-certificate
+handling, and the no-key no-submission path.
+
+Not live-verified: visual rendering of the shields.io badge in GitHub's UI,
+and real attestation/anchoring on `rustchain.org` (requires the node operator's
+admin credential).
 
 ## Local verification
 

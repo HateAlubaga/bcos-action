@@ -59,14 +59,23 @@ def main() -> int:
         print("::error::engine report has no cert_id/commitment")
         return 2
 
+    cert_id = str(report["cert_id"])
     try:
-        attested = post_json(f"{node_url}/bcos/attest", {"report": report}, admin_key)
-        print(f"Attestation accepted: cert_id={attested.get('cert_id')}")
-        print(f"Verify URL: {attested.get('verify_url', 'not returned')}")
+        try:
+            attested = post_json(f"{node_url}/bcos/attest", {"report": report}, admin_key)
+            cert_id = str(attested["cert_id"])
+            print(f"Attestation accepted: cert_id={cert_id}")
+            print(f"Verify URL: {attested.get('verify_url', 'not returned')}")
+        except urllib.error.HTTPError as error:
+            if error.code != 409:
+                raise
+            # The node makes cert_id immutable; a duplicate means the report is
+            # already registered, so anchoring can still proceed.
+            print(f"Attestation already registered: cert_id={cert_id}")
 
         anchored = post_json(
             f"{node_url}/api/v1/bcos/anchor",
-            {"cert_id": attested["cert_id"]},
+            {"cert_id": cert_id},
             admin_key,
         )
         if anchored.get("ok") and anchored.get("tx_hash"):
